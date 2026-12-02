@@ -92,7 +92,14 @@ async function attPage(req, res, path) {
   try {
     const c = pageCache.get(day);
     if (c && Date.now() - c.at < 60e3 && q.get('r') !== '1') { rows = c.rows; fetched = c.fetched; }
-    else { const a = await attendance({ from: dmy, to: dmy }); rows = a.rows; fetched = a.fetched_at; pageCache.set(day, { at: Date.now(), rows, fetched }); }
+    else {
+      // eTimeOffice lists only the people who have punched for a day that isn't closed yet: add the rest of the active team (present at least once in the 7 days before) as absent
+      const f7 = new Date(Date.UTC(+Y, +M - 1, +D) - 7 * 864e5).toISOString().slice(0, 10), a = await attendance({ from: f7.slice(8, 10) + '/' + f7.slice(5, 7) + '/' + f7.slice(0, 4), to: dmy });
+      const dk = r => { const m = String(r.DateString || '').match(/(\d{2})\/(\d{2})\/(\d{4})/); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; };
+      const cur = a.rows.filter(r => dk(r) === day), have = new Set(cur.map(r => String(r.Empcode || '').trim())), act = new Map();
+      a.rows.filter(r => { const k = dk(r); return k && k < day && (/^P/i.test(String(r.Status || '').trim()) || ok(r.INTime)); }).forEach(r => act.set(String(r.Empcode || '').trim(), r.Name));
+      act.forEach((n, c) => { if (!have.has(c)) cur.push({ Empcode: c, Name: n, INTime: '', OUTTime: '', Status: 'A', Remark: 'No punch', DateString: dmy }); });
+      rows = cur; fetched = a.fetched_at; pageCache.set(day, { at: Date.now(), rows, fetched }); }
   } catch (e) { err = String(e.message || e); }
   const ros = await rosterRows(q.get('r') === '1');
   const offOn = k => new Set(ros.filter(x => x.m === k.slice(0, 7) && x.o.has(+k.slice(8))).map(x => x.c));
@@ -121,7 +128,7 @@ ${RM.map(x => `<tr data-s="${esc((x.n + ' ' + x.c).toLowerCase())}"><td class="s
 <tr class="tt"><td class="st">Off that day</td>${rmDays.map(dd => `<td class="${dd.d === tdCol ? 'td' : ''}">${RM.filter(x => x.o.has(dd.d)).length}</td>`).join('')}</tr>
 <tr class="tt"><td class="st">Working</td>${rmDays.map(dd => `<td class="${dd.d === tdCol ? 'td' : ''}">${RM.length - RM.filter(x => x.o.has(dd.d)).length}</td>`).join('')}</tr></tbody></table></div>` : `<p class="sub">No roster planned for ${monName(rm)} yet.</p>`}</div>`;
   const cell = r => {
-    if (r.cat === 'A') return '<td class="bad">Absent</td><td></td><td></td><td></td>';
+    if (r.cat === 'A') return `<td class="bad">${isToday ? 'Not punched in' : 'Absent'}</td><td></td><td></td><td></td>`;
     if (r.cat === 'RO') return '<td class="off">Week off (roster)</td><td></td><td></td><td></td>';
     if (r.cat === 'WO') return '<td class="off">Week off</td><td></td><td></td><td></td>';
     if (r.cat === 'L') return `<td class="off">${esc(r.st)}</td><td></td><td></td><td></td>`;
@@ -147,7 +154,7 @@ td.good{background:var(--gb);color:var(--g);font-weight:600}td.bad{background:va
 <h1>IncNut Warehouse Attendance</h1><div class="sub" style="margin-bottom:2px">Hyderabad warehouse</div><div class="sub">${esc(lbl)}${isToday ? ' · today' : ''} · from eTimeOffice · fetched ${esc(new Date(new Date(fetched || Date.now()).getTime() + 330 * 60e3).toISOString().slice(11, 16))} IST${isToday ? ' · refreshes every 5 minutes' : ''}</div>
 <div class="bar"><a class="b p" href="${base}?d=${day}&r=1">⟳ Refresh</a><a class="b" href="${base}?d=${prev}">← Previous day</a>${isToday ? '' : `<a class="b" href="${base}?d=${next}">Next day →</a><a class="b" href="${base}">Today</a>`}<input type="search" id="q" placeholder="Search name or code" oninput="f(this.value)"></div>
 ${err ? `<div class="err">Could not load attendance: ${esc(err)}</div>` : ''}
-<div class="k"><div><b>${cnt('P')}</b><span>Present</span></div><div><b>${cnt('A')}</b><span>Absent</span></div>${ros.length ? `<div><b>${cnt('RO')}</b><span>Week off (roster)</span></div>` : ''}<div><b>${R.filter(r => r.late).length}</b><span>Late in (after 09:00)</span></div><div><b>${R.filter(r => r.h != null && r.h < 9).length}</b><span>Under 9 hours</span></div></div>
+<div class="k"><div><b>${cnt('P')}</b><span>Present</span></div><div><b>${cnt('A')}</b><span>${isToday ? 'Not punched in' : 'Absent'}</span></div>${ros.length ? `<div><b>${cnt('RO')}</b><span>Week off (roster)</span></div>` : ''}<div><b>${R.filter(r => r.late).length}</b><span>Late in (after 09:00)</span></div><div><b>${R.filter(r => r.h != null && r.h < 9).length}</b><span>Under 9 hours</span></div></div>
 <table><thead><tr><th>Employee</th><th>Status</th><th>In</th><th>Out / can leave</th><th>Hours</th></tr></thead><tbody id="t">
 ${R.map(r => `<tr data-s="${esc((r.n + ' ' + r.c).toLowerCase())}"><td><b>${esc(r.n)}</b><span class="c">${esc(r.c)}</span></td>${cell(r)}</tr>`).join('')}
 </tbody></table>${offTmr.length ? `<h2 style="font-size:1.05rem;margin:18px 0 6px">Week off tomorrow as per roster \u00b7 ${offTmr.length}</h2><p style="margin:0 0 8px">${offTmr.sort((a, b) => a.n.localeCompare(b.n)).map(x => `<b>${esc(x.n)}</b> <span class="c" style="display:inline">${esc(x.c)}</span>`).join(' \u00b7 ')}</p>` : ''}${rosterHtml}<p class="sub">Week off (roster) = planned off in the IncNut roster, not counted as absent. Hours = out-punch − in-punch. Green = 9 hours or more, red = under 9 hours or missing out-punch. Late = in-punch after 09:00. Can leave = in-punch + 9 hours.</p></div>
